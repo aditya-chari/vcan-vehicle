@@ -1,8 +1,10 @@
 # vcan-vehicle
 
+[![CI](https://github.com/aditya-chari/vcan-vehicle/actions/workflows/ci.yml/badge.svg)](https://github.com/aditya-chari/vcan-vehicle/actions/workflows/ci.yml)
+
 A small virtual vehicle network. Simulated ECUs written in C++ exchange CAN messages over Linux's virtual CAN interface (`vcan0`), and a logger receives and decodes them. All messages are defined once in a DBC file, and the C++ encoding/decoding code is generated from it.
 
-It runs on a Raspberry Pi 5 and on a Linux PC, either directly or inside a Docker container. No extra hardware is needed. If a CAN board is added later, the same programs can be pointed at a real bus by changing the interface name from `vcan0` to `can0`.
+It runs on a Raspberry Pi 5 and on a Linux PC, either directly or inside a Docker container. Every change is built and tested automatically by GitHub Actions. No extra hardware is needed. If a CAN board is added later, the same programs can be pointed at a real bus by changing the interface name from `vcan0` to `can0`.
 
 ## Milestones
 
@@ -11,8 +13,9 @@ It runs on a Raspberry Pi 5 and on a Linux PC, either directly or inside a Docke
 | 1 | Engine ECU and logger, signals packed by hand | Done |
 | 2 | Wheel-speed ECU and a shared DBC file with generated C code | Done |
 | 3 | Docker container, so the same project runs on the Pi and on a Linux PC | Done |
-| 4 | Log to file, detect missing messages and out-of-range values | Planned |
-| 5 | Live web dashboard | Planned |
+| 4 | CI/CD pipeline with GitHub Actions | Done |
+| 5 | Log to file, detect missing messages and out-of-range values | Planned |
+| 6 | Live web dashboard | Planned |
 
 ### Milestone 1: Engine ECU and logger (done)
 
@@ -36,19 +39,28 @@ It runs on a Raspberry Pi 5 and on a Linux PC, either directly or inside a Docke
 ### Milestone 3: Docker container (done)
 
 - Wrote a `Dockerfile` (Ubuntu 24.04) containing the whole toolchain: compiler, CMake, `can-utils`, `iproute2`, and `cantools` in a Python virtual environment at `/opt/venv`.
-- Wrote `docker-compose.yml`: the container uses the host network, so it sees the host's `vcan0`, and the project folder is mounted at `/workspace`, so the code is edited on the host and built and run in the container.
+- Wrote `docker-compose.yaml`: the container uses the host network, so it sees the host's `vcan0`, and the project folder is mounted at `/workspace`, so the code is edited on the host and built and run in the container.
 - Mapped the container user to user ID 1000, so files created in the container are owned by the normal user on the host.
 - Used a separate build folder (`build-docker/`) inside the container, because CMake remembers the absolute path of a build folder and a `build/` folder from the host would conflict.
 - Changed `scripts/gen_dbc_code.sh` so it uses the project's `.venv` only when `cantools` is not already on the path.
 - Installed Docker on the Raspberry Pi and on the Linux PC, and ran the project in the container on both.
 
-### Milestone 4: Logging and fault detection (planned)
+### Milestone 4: CI/CD pipeline (done)
+
+- Added a GitHub Actions workflow, `.github/workflows/ci.yml`.
+- **CI** (`build-and-test` job): builds the Docker image, validates `dbc/vehicle.dbc`, generates the C code and compiles all programs inside the container.
+- Creates `vcan0` on the CI runner and runs a smoke test: starts both ECUs, runs the logger for 3 seconds, and checks that both `EngineStatus` and `WheelSpeeds` lines appear.
+- **CD** (`publish-image` job): after CI passes on `main` or a version tag, builds the image for `linux/amd64` (PC) and `linux/arm64` (Pi 5) and publishes it to the GitHub Container Registry.
+- Tested the pipeline with a deliberate mistake (a misspelled signal name in the DBC file). The build step failed, the later steps were skipped, and nothing was published.
+
+### Milestone 5: Logging and fault detection (planned)
 
 - Save decoded values to a log file with timestamps.
 - Detect a message that stops arriving (for example, by stopping one ECU).
 - Detect signal values outside the ranges defined in the DBC file.
+- Add an automated test for these cases in `tests/`, run by the CI pipeline.
 
-### Milestone 5: Web dashboard (planned)
+### Milestone 6: Web dashboard (planned)
 
 - Serve a simple web page that shows live values and a short history graph.
 
@@ -97,9 +109,12 @@ Physical value = raw value x factor + offset. Examples: a stored coolant byte of
 
 ```
 vcan-vehicle/
+├── .github/
+│   └── workflows/
+│       └── ci.yml               # CI/CD pipeline (GitHub Actions)
 ├── CMakeLists.txt
 ├── Dockerfile                   # image with the full toolchain
-├── docker-compose.yml           # host network, project mounted at /workspace
+├── docker-compose.yaml          # host network, project mounted at /workspace
 ├── .dockerignore
 ├── README.md
 ├── .gitignore
@@ -120,7 +135,7 @@ vcan-vehicle/
 │   └── logger/
 │       └── logger.cpp           # receives and decodes messages
 ├── dashboard/                   # planned: web dashboard
-├── tests/                       # planned
+├── tests/                       # planned: automated tests
 ├── logs/                        # recorded CAN logs (not committed)
 ├── docs/
 ├── .venv/                       # Python environment for native use (not committed)
@@ -205,7 +220,7 @@ sudo apt install -y linux-modules-extra-$(uname -r)
 sudo modprobe vcan
 ```
 
-**3. Check the user ID.** `docker-compose.yml` uses `user: "1000:1000"`. Run `id -u` and `id -g`; if the numbers differ, change them in the file.
+**3. Check the user ID.** `docker-compose.yaml` uses `user: "1000:1000"`. Run `id -u` and `id -g`; if the numbers differ, change them in the file.
 
 ### Every session
 
@@ -250,10 +265,42 @@ docker compose down
 
 Your files stay on the host, so nothing is lost when the container is removed.
 
+### Optional: use the published image instead of building it
+
+The CI/CD pipeline publishes the toolchain image to the GitHub Container Registry, for both `amd64` and `arm64`. Docker picks the right version for the machine.
+
+```bash
+docker pull ghcr.io/aditya-chari/vcan-vehicle:latest
+```
+
+To use it with Compose, set `image: ghcr.io/aditya-chari/vcan-vehicle:latest` in `docker-compose.yaml`, remove the `build: .` line, and start with `docker compose pull` and `docker compose up -d` instead of `docker compose up -d --build`. If the package is private, run `docker login ghcr.io` first. The image contains only the toolchain; the project code is still mounted from the host.
+
 ### Prompt guide
 
 - `ubuntu@...:/workspace$` is inside the container.
 - `<user>@...:~/...$` is on the host.
+
+## CI/CD
+
+The pipeline is defined in `.github/workflows/ci.yml` and runs on GitHub Actions. It starts on a push to `main`, a push of a tag starting with `v`, and every pull request. A push to any other branch does not start it until a pull request is opened.
+
+| Job | Runs on | What it does |
+|---|---|---|
+| `build-and-test` | all triggers | Builds the Docker image, validates the DBC file, generates the code, compiles all programs, creates `vcan0`, runs the smoke test |
+| `publish-image` | pushes only, after `build-and-test` passes | Builds the image for `linux/amd64` and `linux/arm64` and publishes it to `ghcr.io`, tagged `latest` for `main` and with the version for `v*` tags |
+
+**Smoke test:** starts `engine_ecu` and `wheel_speed_ecu`, runs `logger` for 3 seconds, and passes only if the output contains both `EngineStatus` and `WheelSpeeds`.
+
+**Reading a failure:** open the **Actions** tab, click the failed run, and open the step with the red cross. Later steps and the publish job are skipped after a failure, so a broken change is never published. Note that the DBC validation only checks the file's syntax. A mismatch between the DBC and the C++ code, such as a misspelled signal name, is caught by the build step instead.
+
+**Running the same checks locally:**
+
+```bash
+docker build -t vcan-vehicle-dev .
+docker run --rm -v "$PWD":/workspace -w /workspace vcan-vehicle-dev cantools dump dbc/vehicle.dbc
+docker run --rm -v "$PWD":/workspace -w /workspace vcan-vehicle-dev bash -c \
+  './scripts/gen_dbc_code.sh && cmake -S . -B build-docker && cmake --build build-docker'
+```
 
 ## Expected output
 
@@ -291,8 +338,11 @@ candump -l vcan0                 # record traffic to a log file
 | `./build-docker/logger: No such file or directory` | The project has not been built in the container yet. Run the build commands in step 3. |
 | `docker: command not found` inside the container | Docker commands run on the host. Type `exit` first. |
 | CMake complains about a different source or build directory | A build folder was made in another environment. Use `build-docker/` in the container, or delete the old folder. |
-| Files owned by root on the host | The `user:` line in `docker-compose.yml` is missing, or its numbers do not match `id -u` and `id -g`. |
+| Files owned by root on the host | The `user:` line in `docker-compose.yaml` is missing, or its numbers do not match `id -u` and `id -g`. |
 | `cantools: command not found` in the container | Rebuild the image: `docker compose build --no-cache`, then `docker compose up -d`. |
+| CI: `Permission denied` on a script | The script lost its executable flag. Run `git update-index --chmod=+x scripts/*.sh`, then commit and push. |
+| CI: `modprobe vcan` fails on the runner | The workflow already tries installing `linux-modules-extra-$(uname -r)`. If it still fails, check the step's log. |
+| A push to a branch starts no CI run | Only pushes to `main`, version tags and pull requests start it. Open a pull request. |
 
 ## Notes
 
